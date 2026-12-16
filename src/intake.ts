@@ -108,13 +108,13 @@ export class Intake {
     const info: TaskInfo = { id: this.state.nextTaskId(), member: user, text: body, repoKey, repo, channel: e.channel, thread, modelAlias, model };
     const job: Job = { info, abort: new AbortController(), progress: { state: 'waiting', turns: 0, costMicroUsd: 0, since: this.now(), stoppedBy: null, stopAt: null, reason: null, tokens: 0 } };
     this.log('task.received', { task: info.id, member: user, repo: `${repo.owner}/${repo.name}` });
+    const ahead = this.running;
+    if (ahead) this.waiting.push(job);
+    else this.running = job;
+    this.saveOpen();
+    const place = this.waiting.length;
     await this.reply(e.channel, thread, say.received(info.id, `${repo.owner}/${repo.name}`, modelAlias, model.id, this.c.limits.maxTurns, model.maxCostCents, this.c.limits.maxWallSec));
-    if (this.running) {
-      this.waiting.push(job);
-      this.saveOpen();
-      await this.reply(e.channel, thread, say.queued(this.waiting.length, this.running.info.id, this.running.progress.since));
-      return;
-    }
+    if (ahead) { await this.reply(e.channel, thread, say.queued(place, ahead.info.id, ahead.progress.since)); return; }
     this.start(job);
   }
 

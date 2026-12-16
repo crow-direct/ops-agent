@@ -109,6 +109,42 @@ describe('intake', () => {
     assert.deepEqual(m.state.openTasks(), []);
   });
 
+  for (const [queue, busy] of [[5, true], [1, true], [0, true], [1, false]] as const) it(`holds the queue limit of ${queue} when 8 tasks arrive at once, ${busy ? 'with one running' : 'with none running'}`, async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((ok) => { release = ok; });
+    const ran: string[] = [];
+    let active = 0;
+    const m = make({ cfg: config({ limits: { ...config().limits, queue } }), runner: async (t) => { assert.equal(++active, 1); ran.push(t.text); await gate; active--; return rec(t.id); } });
+    if (busy) await m.intake.onEnvelope(envelope(mention('running', { ts: '1764669000.000100' })));
+    await Promise.all(Array.from({ length: 8 }, (_, i) => m.intake.onEnvelope(envelope(mention(`t${i}`, { ts: `${1764669100 + i}.000100` })))));
+    assert.equal(m.state.openTasks().length, 1 + queue);
+    const accepted = busy ? queue : queue + 1;
+    assert.equal(m.slack.texts().filter((x) => x.startsWith('Got it.')).length, accepted + (busy ? 1 : 0));
+    assert.equal(m.slack.texts().filter((x) => x.startsWith(`Refused: ${queue} tasks are waiting`)).length, 8 - accepted);
+    release();
+    await m.intake.drained();
+    assert.deepEqual(ran, [...(busy ? ['running'] : []), ...Array.from({ length: accepted }, (_, i) => `t${i}`)]);
+    assert.deepEqual(m.state.openTasks(), []);
+  });
+
+  it('runs each accepted task once when every Slack reply fails, and leaves no open task', async () => {
+    const m = make();
+    m.slack.onPost = () => { throw new Error('Slack is down'); };
+    await Promise.all(['one', 'two', 'three'].map((x, i) => m.intake.onEnvelope(envelope(mention(x, { ts: `${1764669100 + i}.000100` })))));
+    await m.intake.drained();
+    assert.deepEqual(m.runs.map((r) => r.text), ['one', 'two', 'three']);
+    assert.deepEqual(m.state.openTasks(), []);
+  });
+
+  it('passes a stop that arrives before the first reply on to the task', async () => {
+    let aborted: boolean | null = null;
+    const m = make({ runner: async (t, abort) => { aborted = abort.signal.aborted; return rec(t.id); } });
+    const first = mention('one', { ts: '1764669100.000100' });
+    await Promise.all([m.intake.onEnvelope(envelope(first)), m.intake.onEnvelope(envelope(mention('stop', { thread_ts: first.ts, ts: '1764669101.000100' })))]);
+    await m.intake.drained();
+    assert.equal(aborted, true);
+  });
+
   it('aborts the running task on stop from a member in its thread, and reports status', async () => {
     let seen: Progress | null = null;
     const m = make({ runner: (t, abort, p) => new Promise((ok) => { seen = p; p.state = 'running'; abort.signal.addEventListener('abort', () => ok(rec(t.id))); }) });
